@@ -1,6 +1,6 @@
 =====================================================================
   ExtraKeyboard MK1  —  KURULUM PAKETI
-  BlueDevelopment  ·  Surum 3.0.0  ·  Paket 2026-10-22
+  BlueDevelopment  ·  Uygulama 3.0.0  ·  Firmware 3.1.0  ·  Paket 2026-12-07
 =====================================================================
 
 Bu klasorde cihazi calistirmak icin gereken HER SEY vardir:
