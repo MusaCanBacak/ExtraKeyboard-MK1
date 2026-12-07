@@ -13,7 +13,7 @@
 // ---------------------------------------------------------------------
 //  1) Sürüm bilgileri (spec bölüm 10)
 // ---------------------------------------------------------------------
-#define EK_FW_VERSION       "3.0.0"
+#define EK_FW_VERSION       "3.1.0"
 #define EK_HW_REV           "MK1"
 #define EK_SERIAL_PREFIX    "EK1-"
 
@@ -188,6 +188,11 @@
 // kurtarir. Yanlis tetiklenme riski yok: host CDC surucusu uygulama okumasa
 // bile cihazi kendi tamponuna bosaltir; normal kullanimda TX 5 sn tikanmaz.
 #define EK_TX_STUCK_MS            5000
+// USB askida takilma bekcisi (bkz. protocol.cpp, usbAskiBekcisi): veri yolu
+// bu araliklarla orneklenir (SOF her 1 ms; aralik birkac ms'den uzun olmali).
+// Elle surdurme bildirimi de tutmazsa bu sure sonunda kart yeniden baslar.
+#define EK_USB_ASKI_ORNEK_MS      100
+#define EK_USB_ASKI_RESET_MS      3000
 #define EK_LINK_TIMEOUT_MS        3000  // yalnızca tanılama: son komuttan bu
                                         // yana geçen "tazelik" süresi.
                                         // DİKKAT: bağlı/değil kararı SADECE

@@ -12,6 +12,10 @@
 #include "esp32-hal-tinyusb.h"
 #include "soc/rtc_cntl_reg.h"  // RTC_CNTL_OPTION1_REG: FORCE_DOWNLOAD_BOOT
 #include "esp_system.h"        // esp_restart(): TX tikanma kurtarmasi
+#include "esp_attr.h"          // RTC_NOINIT_ATTR: bekci reset nedeni resetten sag cikar
+#include "soc/usb_reg.h"       // USB_WKUPINT*, USB_SUSPSTS_M, USB_SOFFN_*: OTG yazmac bitleri
+#include "soc/usb_struct.h"    // USB0: OTG yazmaclari
+#include "device/dcd.h"        // dcd_event_bus_signal(): TinyUSB'ye surdurme bildirimi
 #endif
 
 #include <string.h>
@@ -34,6 +38,25 @@ bool     g_gotCommand    = false;
 // CDC TX'e YAZILAMADIGI andan itibaren gecen sure icin baslangic damgasi.
 // 0 = tikanma yok. Bkz. Protocol::txWatchdog / EK_TX_STUCK_MS.
 uint32_t g_txBlockedSinceMs = 0;
+
+// USB askida takilma bekcisi (bkz. Protocol::usbAskiBekcisi).
+volatile uint32_t g_usbAskiSayisi     = 0;  // TinyUSB SUSPEND olaylari
+volatile uint32_t g_usbSurdurmeSayisi = 0;  // TinyUSB RESUME olaylari
+uint32_t g_usbBekciSayisi    = 0;           // bekcinin elle bildirdigi surdurmeler
+uint32_t g_usbOrnekMs        = 0;           // son ornek zamani
+uint32_t g_usbSonKare        = 0;           // son ornekteki SOF kare numarasi
+uint8_t  g_usbEtkinOrnek     = 0;           // art arda "veri yolu etkin ama askida" ornegi
+uint32_t g_usbMudahaleMs     = 0;           // ilk elle surdurme zamani (0 = yok)
+uint8_t  g_usbBekciMod       = 1;           // 1 normal; yalnizca test derlemesinde
+                                            // degisir: 0 kapali, 2 yalniz reset
+
+// Yazilim resetinden once hangi bekcinin resetledigini saklar; RTC bellegi
+// yazilim resetinde silinmez. Guc acilisinda rastgele olabilecegi icin ust
+// 16 bit imzayla dogrulanir.
+constexpr uint32_t BEKCI_IMZA = 0xEB0C0000u;
+constexpr uint32_t BEKCI_TX   = 1;
+constexpr uint32_t BEKCI_USB  = 2;
+RTC_NOINIT_ATTR uint32_t g_bekciReset;
 
 // Baştaki ve sondaki boşlukları temizler; işlenecek ilk karakteri döndürür.
 char *trimLine(char *line) {
@@ -354,6 +377,32 @@ void handleLine(char *rawLine) {
         }
     } else if (strcmp(token, "BOOTLOADER") == 0) {
         handleBootloaderCommand(strtok(nullptr, " "));
+#if defined(EK_TEST_USB_ASKI) && EK_HAS_USB_CDC
+    } else if (strcmp(token, "TEST") == 0) {
+        // YALNIZCA TEST DERLEMESİ. "CMD TEST ASKI": TinyUSB'ye sahte SUSPEND
+        // verir -> veri yolu etkinken kart kendini askıda sanar (sahadaki arıza).
+        // "CMD TEST BEKCI 0|1|2": bekçi kapalı / normal / yalnız reset.
+        // "CMD TEST MASKE": WKUPINT maskesinin açık olduğunu gösterir.
+        char *alt = strtok(nullptr, " ");
+        char *deger = strtok(nullptr, " ");
+        if (alt != nullptr && strcmp(alt, "ASKI") == 0) {
+            Protocol::sendAck("TEST ASKI");
+            EK_SERIAL.flush();
+            delay(50);
+            dcd_event_bus_signal(0, DCD_EVENT_SUSPEND, false);
+        } else if (alt != nullptr && strcmp(alt, "BEKCI") == 0 && deger != nullptr) {
+            g_usbBekciMod = (uint8_t)atoi(deger);
+            Protocol::sendAck("TEST BEKCI");
+        } else if (alt != nullptr && strcmp(alt, "MASKE") == 0) {
+            char satir[48];
+            snprintf(satir, sizeof(satir), "DBG MASKE gintmsk=0x%08lx wkup=%d",
+                     (unsigned long)USB0.gintmsk,
+                     (USB0.gintmsk & USB_WKUPINTMSK_M) ? 1 : 0);
+            Protocol::sendLine(satir);
+        } else {
+            Protocol::sendErr(EK_ERR_BAD_ARGS);
+        }
+#endif
     } else {
         // Tanınmayan CMD fiili (docs/03-PROTOKOL.md 6.1).
         // NOT: "CMD " ile BAŞLAMAYAN satırlar hâlâ sessizce atılır.
@@ -524,10 +573,151 @@ void Protocol::txWatchdog(uint32_t now) {
         // Host portu açık tutuyor ama bu süre boyunca tek bayt bile
         // yazamadık -> TX kalıcı tıkanmış. Tek güvenilir çıkış yeniden
         // başlatmaktır; kart birkaç saniyede kendiliğinden geri gelir.
+        g_bekciReset = BEKCI_IMZA | BEKCI_TX;
         esp_restart();
     }
 #else
     (void)now;
+#endif
+}
+
+// ---------------------------------------------------------------------
+//  USB askıda takılma düzeltmesi
+//
+//  ARIZA (2026-12-07, uygulama olay günlüğünden): bilgisayar uyuyup ya da
+//  açılıştan sonra giriş ekranında uyuyup uyanınca kart USB'de GÖRÜNÜYOR
+//  ama HİÇ VERİ göndermiyordu; yalnızca kabloyu çıkarıp takmak (güç kesmek)
+//  düzeltiyordu. 2026-10..12 arasında açılış/uyanma sonrası 5 olay.
+//
+//  KÖK NEDEN: arduino-esp32 2.0.17'deki TinyUSB 0.16'nın ESP32-S2/S3 sürücüsü
+//  (portable/espressif/esp32sx/dcd_esp32sx.c) host'un başlattığı sürdürmeyi
+//  (resume) ALGILAMIYOR:
+//    - dcd_init kesme maskesine askıya almayı (USBSUSP) ekliyor ama sürdürmeyi
+//      (WKUPINT) eklemiyor; WKUPINT işleyicisi var ama hiç çalışmıyor.
+//    - SOF ile sürdürme yedeği yalnızca cihazın KENDİ uzaktan uyandırmasında
+//      kuruluyor; her askıdan sonra kurması gereken dcd_sof_enable() boş (TODO).
+//  Host veri yolunu askıya alıp reset atmadan sürdürünce TinyUSB kendini
+//  askıda sanmaya devam ediyor: tud_ready() yanlış -> tud_cdc_n_connected()
+//  yanlış -> USBCDC::write() her şeyi SESSİZCE atıyor (HID raporları da).
+//  Port açık, uygulama bağlanıyor, kart susuyor. txWatchdog de devreye
+//  girmiyor, çünkü yalnızca "bağlı" iken sayar.
+//  (Yukarı akışta ESP32-S2/S3 genel DWC2 sürücüsüne geçti; o sürücü WKUPINT'i
+//  varsayılan olarak açıyor: GINTMSK_WUIM.)
+//
+//  DÜZELTME iki katmanlı:
+//   1) usbAskiBekcisiKur(): WKUPINT maskesini aç -> sürücünün kendi sürdürme
+//      kodu çalışır (yukarı akışın davranışı).
+//   2) usbAskiBekcisi(): yine de TinyUSB askıda derken donanım veri yolunun
+//      ETKİN olduğunu gösteriyorsa (DSTS askı biti 0 ve SOF kare numarası
+//      ilerliyor) sürdürmeyi elle bildir; bu da tutmazsa kartı yeniden başlat
+//      (host yeniden numaralandırır).
+// ---------------------------------------------------------------------
+#if EK_HAS_USB_CDC
+namespace {
+void usbOlayi(void *, esp_event_base_t, int32_t id, void *) {
+    if (id == ARDUINO_USB_SUSPEND_EVENT) {
+        g_usbAskiSayisi++;
+    } else if (id == ARDUINO_USB_RESUME_EVENT) {
+        g_usbSurdurmeSayisi++;
+    }
+}
+}  // namespace
+#endif
+
+void Protocol::usbAskiBekcisiKur() {
+#if EK_HAS_USB_CDC
+    USB.onEvent(usbOlayi);
+    // USB kesmesi USB.begin()'in çalıştığı çekirdeğe bağlanır (bu çekirdek) ve
+    // gintmsk'i kendisi de değiştirir (RXFLVL maskesini açıp kapar). Oku-değiştir-
+    // yaz sırasında bit kaybolmasın diye bu çekirdekte kesmeler kapalı.
+    static portMUX_TYPE kilit = portMUX_INITIALIZER_UNLOCKED;
+    portENTER_CRITICAL(&kilit);
+    USB0.gintsts = USB_WKUPINT_M;       // bekleyen eski bayrağı temizle (1 yazınca silinir)
+    USB0.gintmsk |= USB_WKUPINTMSK_M;
+    portEXIT_CRITICAL(&kilit);
+#endif
+}
+
+void Protocol::usbAskiBekcisi(uint32_t now) {
+#if EK_HAS_USB_CDC
+    if (g_usbBekciMod == 0) {
+        return;
+    }
+    // SOF her 1 ms'de bir gelir; örnekler arası en az birkaç ms olmalı ki
+    // kare numarasının ilerlemesi görülebilsin.
+    if ((int32_t)(now - g_usbOrnekMs) < (int32_t)EK_USB_ASKI_ORNEK_MS) {
+        return;
+    }
+    g_usbOrnekMs = now;
+    uint32_t dsts = USB0.dsts;
+    uint32_t kare = (dsts >> USB_SOFFN_S) & USB_SOFFN_V;
+    bool karelerAkiyor = (kare != g_usbSonKare);
+    g_usbSonKare = kare;
+
+    if (!tud_suspended()) {
+        g_usbEtkinOrnek = 0;
+        g_usbMudahaleMs = 0;
+        return;                         // normal: askıda değil
+    }
+    if ((dsts & USB_SUSPSTS_M) || !karelerAkiyor) {
+        g_usbEtkinOrnek = 0;
+        g_usbMudahaleMs = 0;
+        return;                         // veri yolu gerçekten askıda (bilgisayar uyuyor)
+    }
+    // TinyUSB askıda sanıyor ama host SOF gönderiyor: sürdürme kaçırılmış.
+    if (g_usbEtkinOrnek < 255) {
+        g_usbEtkinOrnek++;
+    }
+    if (g_usbEtkinOrnek < 2) {
+        return;                         // tek örneğe güvenme
+    }
+    if (g_usbMudahaleMs == 0) {
+        if (g_usbBekciMod == 1) {
+            dcd_event_bus_signal(0, DCD_EVENT_RESUME, false);
+            g_usbBekciSayisi++;
+        }
+        g_usbMudahaleMs = now ? now : 1;
+        return;
+    }
+    if ((int32_t)(now - g_usbMudahaleMs) >= (int32_t)EK_USB_ASKI_RESET_MS) {
+        // Elle sürdürme de tutmadı: yeniden başla; host kartı baştan tanır.
+        g_bekciReset = BEKCI_IMZA | BEKCI_USB;
+        esp_restart();
+    }
+#else
+    (void)now;
+#endif
+}
+
+bool Protocol::usbTaniSatiri(char *buf, size_t len) {
+#if EK_HAS_USB_CDC
+    if (g_usbAskiSayisi == 0 && g_usbSurdurmeSayisi == 0 && g_usbBekciSayisi == 0) {
+        return false;
+    }
+    snprintf(buf, len, "DBG USB aski=%lu surdurme=%lu bekci=%lu",
+             (unsigned long)g_usbAskiSayisi, (unsigned long)g_usbSurdurmeSayisi,
+             (unsigned long)g_usbBekciSayisi);
+    return true;
+#else
+    (void)buf; (void)len;
+    return false;
+#endif
+}
+
+const char *Protocol::bekciResetNedeni() {
+#if EK_HAS_USB_CDC
+    uint32_t kayit = g_bekciReset;
+    g_bekciReset = 0;
+    if ((kayit & 0xFFFF0000u) != BEKCI_IMZA) {
+        return nullptr;
+    }
+    switch (kayit & 0xFFFFu) {
+        case BEKCI_TX:  return "TX";
+        case BEKCI_USB: return "USB_ASKI";
+        default:        return nullptr;
+    }
+#else
+    return nullptr;
 #endif
 }
 

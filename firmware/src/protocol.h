@@ -78,6 +78,18 @@ void sendLine(const char *line);
 // Host bagli degilse sayac isletilmez (bos bekleyen cihaz resetlenmez).
 void txWatchdog(uint32_t now);
 
+// USB askida takilma duzeltmesi (bkz. protocol.cpp). Kur: USB.begin()'den
+// hemen sonra BIR KEZ. Bekci: loop()'tan her turda.
+void usbAskiBekcisiKur();
+void usbAskiBekcisi(uint32_t now);
+
+// Baglanti kurulunca gonderilecek tani satirlari. Doner: satir yazildiysa true.
+// usbTaniSatiri: askiya alma / surdurme / bekci sayaclari (hepsi 0 ise false).
+// bekciResetNedeni: son yazilim reseti bir bekciden geldiyse "TX" ya da
+// "USB_ASKI", degilse nullptr. Okununca silinir.
+bool usbTaniSatiri(char *buf, size_t len);
+const char *bekciResetNedeni();
+
 // --- Olay gönderimleri (spec 5.1) ---
 void sendKey(uint8_t keyNo, bool down);        // EV KEY <n> DOWN|UP
 void sendCombo(uint8_t a, uint8_t b);          // EV COMBO <a> <b>

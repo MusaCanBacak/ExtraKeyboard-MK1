@@ -126,13 +126,28 @@ static void updateLinkState(uint32_t now, bool force) {
         // Satır ayrıca İKİYE bölündü; CDC TX FIFO'su 64 bayt olduğu için tek
         // parça hâlinde asla sığmıyordu ve tamamen düşerdi.
         char dbg[EK_TX_BUFFER_SIZE];
-        snprintf(dbg, sizeof(dbg), "DBG BOOT reset=%d(%s) fw=%s",
-                 neden, ad, EK_FW_VERSION);
+        // Yazılım resetini bir bekçi (TX tıkanması / USB askı) attıysa adı.
+        const char *bekci = Protocol::bekciResetNedeni();
+        if (neden != (int)ESP_RST_SW) {
+            bekci = nullptr;
+        }
+        snprintf(dbg, sizeof(dbg), "DBG BOOT reset=%d(%s) fw=%s%s%s",
+                 neden, ad, EK_FW_VERSION,
+                 bekci ? " bekci=" : "", bekci ? bekci : "");
         Protocol::sendLine(dbg);
         snprintf(dbg, sizeof(dbg), "DBG BOOT uptime_ms=%lu heap=%lu",
                  (unsigned long)millis(),
                  (unsigned long)ESP.getFreeHeap());
         Protocol::sendLine(dbg);
+        // USB askıya alma / sürdürme / bekçi sayaçları (yalnızca sıfırdan farklıysa).
+        // Önceki iki satır 64 baytlık TX FIFO'sunu doldurmuş olabilir; sendLine
+        // yer yoksa satırı atar (ölçüldü). Boşalması için en fazla 20 ms beklenir.
+        if (Protocol::usbTaniSatiri(dbg, sizeof(dbg))) {
+            for (int i = 0; i < 20 && EK_SERIAL.availableForWrite() < (int)strlen(dbg) + 1; i++) {
+                delay(1);
+            }
+            Protocol::sendLine(dbg);
+        }
     }
 }
 
@@ -339,6 +354,8 @@ void setup() {
     // 5) HID arayüzleri TinyUSB'ye kaydedilir, ardından USB başlatılır.
     Hid::begin();
     USB.begin();
+    // USB askıda takılma düzeltmesi: sürdürme kesmesini aç (bkz. protocol.cpp).
+    Protocol::usbAskiBekcisiKur();
 
     // 6) CDC protokol katmanı
     g_handlers.onIdRequest     = handleIdRequest;
@@ -381,6 +398,7 @@ void loop() {
     Enc::update(now);         // enkoder durum tablosu + buton
     Protocol::update(now);    // gelen CDC satırlarını ayrıştır
     Protocol::txWatchdog(now);// CDC TX kalıcı tıkandıysa kurtar (bkz. EK_TX_STUCK_MS)
+    Protocol::usbAskiBekcisi(now); // USB askıda takıldıysa kurtar (bkz. protocol.cpp)
     updateLinkState(now, false);
     Leds::update(now);        // renkleri hesapla, değiştiyse şeride yaz
 

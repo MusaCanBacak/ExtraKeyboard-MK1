@@ -2,7 +2,7 @@
 
 **ESP32-S3 tabanlı, USB'den çalışan, kendin yapabileceğin bir makro klavye — ve onu yöneten masaüstü uygulaması.**
 
-`Firmware 3.0.0` · `ESP32-S3` · `macOS + Windows` · `Türkçe arayüz` · `Açık yapım tarifi` · `Ticari olmayan lisans`
+`Firmware 3.1.0` · `ESP32-S3` · `macOS + Windows` · `Türkçe arayüz` · `Açık yapım tarifi` · `Ticari olmayan lisans`
 
 ![ExtraKeyboard uygulaması — tuş atama paneli](docs/images/01-tuslar.png)
 
@@ -449,6 +449,19 @@ ExtraKeyboard-MK1/
 
 ## Sürüm notları
 
+### 2026-12 — firmware 3.1.0: bilgisayar uyanınca bağlanmama düzeltildi
+
+- **Belirti:** bilgisayar uykudan uyanınca ya da yeniden başladıktan sonra kart USB'de
+  görünüyor ama hiç veri göndermiyordu; ancak kablo çıkarılıp takılınca düzeliyordu.
+- **Neden:** Arduino çekirdeğindeki TinyUSB 0.16'nın ESP32-S3 sürücüsü, host'un
+  başlattığı USB sürdürmesini (resume) algılamıyor: uyanma kesmesi hiç açılmıyor.
+  Kart kendini askıda sanıp gönderdiği her şeyi sessizce atıyordu.
+- **Düzeltme:** uyanma kesmesi açıldı; ayrıca kart, askıda sanırken veri yolunun
+  etkin olduğunu görürse kendini düzeltiyor, olmazsa 3 sn içinde yeniden başlıyor.
+  Düzeltme devreye girerse uygulama günlüğüne `DBG USB …` satırı düşer.
+- Firmware sürümü 3.1.0 (uygulamanın bilgi panelinde ve günlükte görünür); bundan
+  önceki tüm derlemeler 3.0.0 bildiriyordu.
+
 ### 2026-10 — hazır firmware imajları, yükleyici, lisans
 
 - **Hazır imajlar:** her modül ve varyant için tek dosyalık imaj (klavye / numpad ×
@@ -512,4 +525,4 @@ Türkçe açıklama ve üçüncü taraf bileşenlerin lisansları: [`LISANS.md`]
 
 ---
 
-<sub>ExtraKeyboard MK1 · Firmware 3.0.0 · Uygulama 3.0.0 · BlueDevelopment</sub>
+<sub>ExtraKeyboard MK1 · Firmware 3.1.0 · Uygulama 3.0.0 · BlueDevelopment</sub>
